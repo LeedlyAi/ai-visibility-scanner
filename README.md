@@ -93,3 +93,9 @@ Returns: ai_visibility_score, agent_readiness_score, overall_grade (A–F), top_
 
 ---
 Built by Leedly · [leedly.com](https://leedly.com)
+
+## Scorecards and report pages (2026-11-21)
+
+- `supabase/functions/scan-report`: public, JWT off. `/scan-report/<scan_results.id>.png` (1200x630 scorecard) and `.json` (measured facts, no contact details). Answers only when ChatGPT mentions and the home page were both measured; anything else is 404 so a partial scan never shows a made-up score.
+- `report_url` is set by the trigger in `migrations/20261121_scan_report_url.sql` to `https://report.leedly.com/r/<id>` for measured scans. The sales ledger's scanner-sync copies it to `leads.report_url`.
+- report.leedly.com is Cloudflare Pages project `scan-reports` (code in ~/Projects/scan-reports, noindex), which renders the page and proxies the image.
