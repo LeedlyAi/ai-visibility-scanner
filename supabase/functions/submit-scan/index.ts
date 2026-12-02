@@ -54,6 +54,10 @@ Deno.serve(async (req) => {
     const { website_url, name, email, phone, business_type,
       city_or_service_area, competitor_url, monthly_marketing_budget,
       main_goal, consent_given, scan_request_id } = body;
+    // Where the visitor started, passed through as ?src= on the scan page. Only known values become a GHL tag.
+    const LEAD_SOURCES = new Set(["how-to-ai"]);
+    const leadSource = typeof body.lead_source === "string" && LEAD_SOURCES.has(body.lead_source.trim().toLowerCase())
+      ? body.lead_source.trim().toLowerCase() : "";
 
     if (!website_url) return json(400, { error: "website_url is required" });
 
@@ -523,7 +527,7 @@ Deno.serve(async (req) => {
               lastName: nameParts.slice(1).join(" ") || "",
               phone: phone || undefined,
               website: website_url || undefined,
-              tags: ["ai-scanner-lead"],
+              tags: leadSource ? ["ai-scanner-lead", "src-" + leadSource] : ["ai-scanner-lead"],
               // keys must match custom fields created in the GHL location
               // (Settings > Custom Fields); unknown keys are ignored by GHL
               customFields: [
