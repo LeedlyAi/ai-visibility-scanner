@@ -59,10 +59,10 @@ Deno.serve(async (req) => {
     const leadSource = typeof body.lead_source === "string" && LEAD_SOURCES.has(body.lead_source.trim().toLowerCase())
       ? body.lead_source.trim().toLowerCase() : "";
 
-    if (!website_url) return json(400, { error: "website_url is required" });
+    if (typeof website_url !== "string" || !website_url.trim()) return json(400, { error: "website_url is required" });
 
-    const normalized_domain = website_url
-      .replace(/^https?:\/\//, "").replace(/^www\./, "")
+    const normalized_domain = website_url.trim()
+      .replace(/^https?:\/\//i, "").replace(/^www\./i, "")
       .split("/")[0].toLowerCase().trim();
 
     if (!/^[a-z0-9][a-z0-9.-]{2,250}\.[a-z]{2,24}$/.test(normalized_domain)) {
@@ -95,9 +95,13 @@ Deno.serve(async (req) => {
     }
 
     async function sbUpdate(table: string, id: string, data: unknown) {
-      await fetch(`${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}`, {
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/${table}?id=eq.${id}`, {
         method: "PATCH", headers: sbHeaders, body: JSON.stringify(data)
       });
+      if (!resp.ok) {
+        console.error("DB update failed:", table, resp.status);
+        throw new Error("We could not finish saving your scan. Please try again.");
+      }
     }
 
     async function sbSelect(path: string) {
@@ -106,17 +110,111 @@ Deno.serve(async (req) => {
       return await resp.json();
     }
 
-    // Step 2: contact info arrives referencing an existing scan. Attach it to
-    // that row (no re-scan) so name/email/phone land on the scanned record and
-    // the notify-lead webhook fires the Slack alert now the row has an email.
-    if (scan_request_id) {
-      await sbUpdate("scan_requests", scan_request_id, {
-        name: name || null, email: email || null, phone: phone || null,
-        consent_given: consent_given === true
-      });
-      return json(200, { success: true, scan_request_id, contact_saved: true });
+    // The contact-only route reuses the completed scan. CRM sync is a separate,
+    // non-fatal handoff: a saved email still unlocks the existing report if GHL
+    // is temporarily unavailable. Never imply marketing consent from an email.
+    async function syncCrm(contact: any, result: any): Promise<string> {
+      const GHL_API_KEY = Deno.env.get("GHL_API_KEY");
+      const GHL_LOCATION_ID = Deno.env.get("GHL_LOCATION_ID");
+      if (!GHL_API_KEY || !GHL_LOCATION_ID) return "not_configured";
+      try {
+        if (!result) throw new Error("Saved scan results unavailable");
+        const nameParts = typeof contact.name === "string" ? contact.name.trim().split(/\s+/).filter(Boolean) : [];
+        const mentions = result.technical_findings_json?.llm_mentions?.chatgpt_mentions;
+        const issues = Array.isArray(result.top_issues_json) ? result.top_issues_json : [];
+        const customFields = [
+          { key: "ai_visibility_score", field_value: String(result.ai_visibility_score) },
+          { key: "agent_readiness_score", field_value: String(result.agent_readiness_score) },
+          { key: "overall_grade", field_value: String(result.overall_grade) },
+          { key: "scan_domain", field_value: contact.normalized_domain },
+          { key: "scan_top_issues", field_value: issues.map((i: any) => i.title).join("; ") || "None found" },
+        ];
+        if (typeof mentions === "number") customFields.push({ key: "chatgpt_mentions", field_value: String(mentions) });
+        const resp = await fetchWithTimeout("https://services.leadconnectorhq.com/contacts/upsert", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + GHL_API_KEY, "Version": "2021-07-28", "Content-Type": "application/json" },
+          body: JSON.stringify({
+            locationId: GHL_LOCATION_ID,
+            email: contact.email,
+            firstName: nameParts[0] || undefined,
+            lastName: nameParts.length > 1 ? nameParts.slice(1).join(" ") : undefined,
+            phone: contact.phone || undefined,
+            website: contact.website_url || undefined,
+            tags: leadSource ? ["ai-scanner-lead", "src-" + leadSource] : ["ai-scanner-lead"],
+            customFields,
+          }),
+        });
+        if (!resp.ok) throw new Error("CRM returned HTTP " + resp.status);
+        return "synced";
+      } catch (err) {
+        console.error("GHL sync error (non-fatal):", (err as Error).message);
+        return "failed";
+      }
     }
-    
+
+    // A scan ID is an opaque capability returned only to the visitor who ran
+    // the scan. Bind it to that completed domain and never overwrite a claim.
+    if (Object.prototype.hasOwnProperty.call(body, "scan_request_id")) {
+      if (typeof scan_request_id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(scan_request_id)) {
+        return json(400, { error: "Your scan reference is invalid. Please run a new scan." });
+      }
+      const contactEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      if (!contactEmail || contactEmail.length > 254 || !/^[^\s@<>,;:\"()[\]\\]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(contactEmail)) {
+        return json(400, { error: "Enter a valid email address, such as you@example.com." });
+      }
+      const scanId = scan_request_id.toLowerCase();
+      const scanFilter = `id=eq.${scanId}&normalized_domain=eq.${encodeURIComponent(normalized_domain)}&status=eq.complete`;
+      const contactUrl = `${SUPABASE_URL}/rest/v1/scan_requests?${scanFilter}&select=id,email,name,phone,website_url,normalized_domain`;
+      try {
+        const lookup = await fetchWithTimeout(contactUrl, { headers: sbHeaders });
+        if (!lookup.ok) throw new Error("Contact lookup returned HTTP " + lookup.status);
+        const matches = await lookup.json();
+        const saved = Array.isArray(matches) && matches.length === 1 ? matches[0] : null;
+        if (!saved || saved.id !== scanId) return json(404, { error: "We could not find your completed scan. Please run a new scan." });
+        if (saved.email) {
+          if (String(saved.email).trim().toLowerCase() === contactEmail) {
+            return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_status: "unchanged" });
+          }
+          return json(409, { error: "This report has already been unlocked. Run a new scan to use a different email address." });
+        }
+        // The email predicate makes concurrent claims safe. This PATCH changes
+        // only email; name, phone, profile and consent keep their existing values.
+        const emailFilter = saved.email == null ? "email=is.null" : "email=eq.";
+        const updated = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/scan_requests?${scanFilter}&${emailFilter}&select=id`, {
+          method: "PATCH",
+          headers: { ...sbHeaders, "Prefer": "return=representation" },
+          body: JSON.stringify({ email: contactEmail }),
+        });
+        if (!updated.ok) throw new Error("Contact update returned HTTP " + updated.status);
+        const rows = await updated.json();
+        if (!Array.isArray(rows) || rows.length !== 1 || rows[0]?.id !== scanId) {
+          // Another request may have saved this same email during the lookup.
+          const retry = await fetchWithTimeout(contactUrl, { headers: sbHeaders });
+          if (!retry.ok) throw new Error("Contact verification returned HTTP " + retry.status);
+          const current = await retry.json();
+          if (Array.isArray(current) && current.length === 1 && current[0]?.id === scanId && String(current[0]?.email || "").toLowerCase() === contactEmail) {
+            return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_status: "unchanged" });
+          }
+          return json(409, { error: "We could not save your email for this scan. Please try again or run a new scan." });
+        }
+        let crmStatus = "not_configured";
+        if (Deno.env.get("GHL_API_KEY") && Deno.env.get("GHL_LOCATION_ID")) {
+          try {
+            const resultResponse = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/scan_results?scan_request_id=eq.${scanId}&select=ai_visibility_score,agent_readiness_score,overall_grade,top_issues_json,technical_findings_json&limit=1`, { headers: sbHeaders });
+            if (!resultResponse.ok) throw new Error("Saved results returned HTTP " + resultResponse.status);
+            const results = await resultResponse.json();
+            crmStatus = await syncCrm({ ...saved, email: contactEmail }, results?.[0]);
+          } catch (err) {
+            console.error("Saved-result CRM handoff failed (non-fatal):", (err as Error).message);
+            crmStatus = "failed";
+          }
+        }
+        return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_synced: crmStatus === "synced", crm_status: crmStatus });
+      } catch (err) {
+        console.error("Contact save failed:", (err as Error).message);
+        return json(503, { error: "We could not save your email just now. Your scan is still available; please try again." });
+      }
+    }
 
     // --- Rate limiting (fail open: a rate-limit outage must not kill scans) ---
     // Team IPs (comma-separated TEAM_ALLOWLIST_IPS secret) skip the limiter so
@@ -506,44 +604,13 @@ Deno.serve(async (req) => {
 
     await sbUpdate("scan_requests", scanReq.id, { status: "complete" });
 
-    // --- GHL CRM sync (fire-and-forget, only when email is present) ---
-    if (email) {
-      try {
-        const GHL_API_KEY = Deno.env.get("GHL_API_KEY");
-        const GHL_LOCATION_ID = Deno.env.get("GHL_LOCATION_ID");
-        if (GHL_API_KEY && GHL_LOCATION_ID) {
-          const nameParts = (name || "").trim().split(/\s+/);
-          await fetch("https://services.leadconnectorhq.com/contacts/upsert", {
-            method: "POST",
-            headers: {
-              "Authorization": "Bearer " + GHL_API_KEY,
-              "Version": "2021-07-28",
-              "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-              locationId: GHL_LOCATION_ID,
-              email: email.trim(),
-              firstName: nameParts[0] || "",
-              lastName: nameParts.slice(1).join(" ") || "",
-              phone: phone || undefined,
-              website: website_url || undefined,
-              tags: leadSource ? ["ai-scanner-lead", "src-" + leadSource] : ["ai-scanner-lead"],
-              // keys must match custom fields created in the GHL location
-              // (Settings > Custom Fields); unknown keys are ignored by GHL
-              customFields: [
-                { key: "ai_visibility_score", field_value: String(aiVisibilityScore) },
-                { key: "agent_readiness_score", field_value: String(agentReadinessScore) },
-                { key: "overall_grade", field_value: grade },
-                { key: "chatgpt_mentions", field_value: String(mentions) },
-                { key: "scan_domain", field_value: normalized_domain },
-                { key: "scan_top_issues", field_value: topIssues.slice(0, 3).map(i => i.title).join("; ") || "None found" }
-              ]
-            })
-          });
-        }
-      } catch (ghlErr) {
-        console.error("GHL sync error (non-fatal):", (ghlErr as Error).message);
-      }
+    // Preserve the existing CRM handoff for one-step callers as well.
+    if (typeof email === "string" && email.trim()) {
+      await syncCrm({ email: email.trim(), name, phone, website_url, normalized_domain }, {
+        ai_visibility_score: aiVisibilityScore, agent_readiness_score: agentReadinessScore,
+        overall_grade: grade, top_issues_json: topIssues.slice(0, 3),
+        technical_findings_json: technicalFindings,
+      });
     }
 
     return json(200, {

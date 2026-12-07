@@ -87,7 +87,9 @@ After a successful scan or report unlock, `doFetch()` posts `{ source: 'leedly-s
 ## Edge Function Endpoint
 `POST https://ywhhzhhbfzkcknljlwow.supabase.co/functions/v1/submit-scan`
 
-Accepts: website_url, name, email, phone, business_type, city_or_service_area, competitor_url, monthly_marketing_budget, main_goal, consent_given
+Initial scan: `{ website_url }`. Returns `scan_request_id` with the measured findings.
+
+Report unlock: `{ website_url, scan_request_id, email, lead_source? }`. Email is the only visitor field. The server attaches it to the matching completed scan and responds with `contact_saved: true` only after the update succeeds. The client retains the original findings and does not run a second scan. Profile fields and marketing consent are not inferred from an unlock.
 
 Returns: ai_visibility_score, agent_readiness_score, overall_grade (A–F), top_issues, top_opportunities, technical_findings (site checks + LLM mentions), recommended_offer
 
@@ -99,3 +101,23 @@ Built by Leedly · [leedly.com](https://leedly.com)
 - `supabase/functions/scan-report`: public, JWT off. `/scan-report/<scan_results.id>.png` (1200x630 scorecard) and `.json` (measured facts, no contact details). Answers only when ChatGPT mentions and the home page were both measured; anything else is 404 so a partial scan never shows a made-up score.
 - `report_url` is set by the trigger in `migrations/20261121_scan_report_url.sql` to `https://report.leedly.com/r/<id>` for measured scans. The sales ledger's scanner-sync copies it to `leads.report_url`.
 - report.leedly.com is Cloudflare Pages project `scan-reports` (code in ~/Projects/scan-reports, noindex), which renders the page and proxies the image.
+
+
+## Results and email-only unlock (December 7, 2026)
+
+The results screen shows a complete, useful first recommendation before the email gate. The recommendation must be supported by an explicitly measured finding; unknown checks must never be presented as missing. If no supported fix is available, the screen explains the available coverage rather than inventing a defect. Scores remain available in secondary details.
+
+The report opens in the browser after contact saving succeeds. This flow does not send an email or create a marketing opt-in. Keep the privacy link and follow-up expectations visible. Database contact-save success and CRM sync status are separate outcomes.
+
+The database's existing `notify_lead_hook` calls `notify-lead` on scanner writes. That deployed function announces a newly added email to the existing Slack destination; repeat updates with the same email are skipped. Do not create another notification path for unlocks. The submit function retains the existing GHL contact upsert using saved scan findings.
+
+### Verification and deployment
+
+- Frontend: `node --test tests/frontend.test.mjs`.
+- Backend: `deno test --allow-env --allow-read tests/backend.test.ts`.
+- Edit `src/scanner.html`, run `node scripts/build-frontend.mjs`, then verify `node scripts/build-frontend.mjs --check`. The script maintains identical root and public HTML bundles; do not edit their serialized template directly.
+- GitHub Pages serves `public/`. The deployment workflows run the matching regression tests before deployment.
+- Preserve the existing public invocation setting of `submit-scan` and `scan-report` (`verify_jwt = false`); frontend anon credentials are public, while service credentials remain server-only.
+- After a release, verify the real embed at `https://leedly.com/ai-visibility-scan/`: URL scan, supported first fix or honest coverage state, email-only unlock, unchanged scan ID and scores, saved contact readback, and parent conversion event. Use a clearly labeled reserved test address and keep test records separate from qualified leads.
+
+Clayton approved implementation and live release in the December 7, 2026 CRO redesign chat. The approved local preview was illustrative; production recommendations come from scan evidence. No scoring model changes are part of this redesign.
