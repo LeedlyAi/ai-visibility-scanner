@@ -364,6 +364,7 @@ input:focus,select:focus{border-color:#F4621E !important;box-shadow:0 0 0 3px rg
 @keyframes pop{from{transform:scale(.96);}to{transform:none;}}
 @keyframes pulse{0%,100%{opacity:.45;}50%{opacity:1;}}
 html[data-embed="compact"] [data-embed-hide]{display:none !important;}
+html[data-embed="compact"] [data-embed-root]{min-height:0 !important;}
 html[data-embed="compact"] [data-embed-tight]{padding-top:4px !important;padding-left:0 !important;padding-right:0 !important;}
 html[data-embed="compact"] body,html[data-embed="compact"] body > div{background:transparent !important;}
 </style>
@@ -380,7 +381,7 @@ html[data-embed="compact"] body,html[data-embed="compact"] body > div{background
 
 </style>
 </helmet>
-<div style="min-height:100vh;display:flex;flex-direction:column;font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:#16243B;background:#F4F7FB;">
+<div data-embed-root style="min-height:100vh;display:flex;flex-direction:column;font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:#16243B;background:#F4F7FB;">
 
   <header data-embed-hide style="background:#fff;border-bottom:1px solid #E5EBF2;padding:14px 28px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:30;">
     <div style="display:flex;align-items:center;gap:12px;cursor:pointer;" onclick="{{ goScanner }}">
