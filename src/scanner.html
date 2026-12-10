@@ -496,7 +496,7 @@ html[data-embed="compact"] body,html[data-embed="compact"] body > div{background
           <div style="background:#fff;border:1px solid #F3D2CB;border-radius:20px;padding:40px 34px;box-shadow:0 12px 38px rgba(11,30,63,.08);text-align:center;">
             <div style="width:60px;height:60px;border-radius:50%;background:#FBECE8;color:#D24228;display:flex;align-items:center;justify-content:center;font-size:30px;margin:0 auto 18px;">!</div>
             <h2 style="font-size:21px;letter-spacing:-.02em;margin:0 0 8px;color:#0B1E3F;">We couldn't complete your scan</h2>
-            <p style="font-size:14.5px;line-height:1.55;color:#5E7187;margin:0 0 8px;text-wrap:pretty;">The scan service didn't respond just now. This is usually temporary — please try again in a moment.</p>
+            <p style="font-size:14.5px;line-height:1.55;color:#5E7187;margin:0 0 8px;text-wrap:pretty;">The scan service didn't respond just now. This is usually temporary. Please try again in a moment.</p>
             <p style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#B0728A;margin:0 0 24px;">{{ scanError }}</p>
             <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
               <button onclick="{{ retryScan }}" style="background:#F4621E;color:#fff;border:none;padding:13px 26px;border-radius:11px;font-size:15px;font-weight:700;cursor:pointer;box-shadow:0 8px 20px rgba(244,98,30,.28);" style-hover="background:#E2540F;">Try again</button>
@@ -512,7 +512,7 @@ html[data-embed="compact"] body,html[data-embed="compact"] body > div{background
               </div>
             </div>
             <h2 style="font-size:21px;letter-spacing:-.02em;margin:0 0 4px;color:#0B1E3F;">Scanning {{ scanDomain }}</h2>
-            <p style="font-size:14px;color:#5E7187;margin:0 0 26px;">Running a live, capped crawl — hang tight.</p>
+            <p style="font-size:14px;color:#5E7187;margin:0 0 26px;">Running a live, capped crawl. Hang tight.</p>
             <div style="display:flex;flex-direction:column;gap:14px;text-align:left;">
               <sc-for list="{{ steps }}" as="st" hint-placeholder-count="4">
                 <div style="display:flex;align-items:center;gap:12px;">
@@ -668,7 +668,7 @@ html[data-embed="compact"] body,html[data-embed="compact"] body > div{background
             <div style="padding:40px;text-align:center;color:#8195AB;font-size:14px;">No scans match this filter.</div>
           </sc-if>
         </div>
-        <p style="font-size:12.5px;color:#8195AB;margin-top:14px;">Click any row to open that lead's results &amp; report — the same view a sales rep reviews before the call.</p>
+        <p style="font-size:12.5px;color:#8195AB;margin-top:14px;">Click any row to open that lead's results &amp; report: the same view a sales rep reviews before the call.</p>
       </section>
     </sc-if>
 
@@ -744,14 +744,14 @@ class Component extends DCLogic {
   };
 
   FIXES = [
-    { title:'Claim & complete your Google Business Profile', d:'Fill out every field — services, hours, service area, photos, and description — and make sure your name, address, and phone match your website exactly.', why:'It’s the #1 source AI pulls from to confirm your business is real, local, and trustworthy.', effort:'Easy', time:'20 min' },
-    { title:'Add a clear one-line description to your homepage', d:'Put a plain sentence near the top: what you do, who you serve, and where. e.g. “Commercial HVAC service for facilities in Denver, CO.”', why:'AI reads this first to understand your business — vague hero copy leaves it guessing.', effort:'Easy', time:'10 min' },
-    { title:'List your services as their own headings', d:'Break your services into clearly labeled sections or pages with real headings (H2s), not buried in a paragraph or an image.', why:'AI matches specific services to buyer questions — it can’t recommend what it can’t clearly read.', effort:'Easy', time:'30 min' },
+    { title:'Claim & complete your Google Business Profile', d:'Fill out every field (services, hours, service area, photos, and description) and make sure your name, address, and phone match your website exactly.', why:'It’s the #1 source AI pulls from to confirm your business is real, local, and trustworthy.', effort:'Easy', time:'20 min' },
+    { title:'Add a clear one-line description to your homepage', d:'Put a plain sentence near the top: what you do, who you serve, and where. e.g. “Commercial HVAC service for facilities in Denver, CO.”', why:'AI reads this first to understand your business. Vague hero copy leaves it guessing.', effort:'Easy', time:'10 min' },
+    { title:'List your services as their own headings', d:'Break your services into clearly labeled sections or pages with real headings (H2s), not buried in a paragraph or an image.', why:'AI matches specific services to buyer questions. It can’t recommend what it can’t clearly read.', effort:'Easy', time:'30 min' },
     { title:'Add a short FAQ that answers real buyer questions', d:'Write 4–6 questions your customers actually ask before buying, with straight answers. Use the exact words they’d type into AI.', why:'AI assistants quote FAQ-style content directly when answering prompts about your category.', effort:'Easy', time:'30 min' },
     { title:'Ask 3 recent customers for a Google review', d:'Send a quick message with your review link to happy customers this week. Reply to any reviews you already have.', why:'Reviews are the trust signal AI weighs most when deciding who to recommend.', effort:'Easy', time:'15 min' },
-    { title:'Put your phone, email & address in the footer', d:'Add complete, text-based contact details to every page footer — not just inside an image or a contact form.', why:'Agents need a crawlable path to reach you; hidden contact info makes you a dead end.', effort:'Easy', time:'10 min' },
+    { title:'Put your phone, email & address in the footer', d:'Add complete, text-based contact details to every page footer, not just inside an image or a contact form.', why:'Agents need a crawlable path to reach you; hidden contact info makes you a dead end.', effort:'Easy', time:'10 min' },
     { title:'Add alt text to your key images', d:'Describe your main photos (team, work, products) in plain language in the image alt text.', why:'It gives AI extra context about what you do and makes your pages more machine-readable.', effort:'Easy', time:'20 min' },
-    { title:'Link your active social profiles from your site', d:'Add real links to the social accounts you actually use, and make sure the business name matches everywhere.', why:'AI corroborates your brand across the web — consistent, linked profiles reinforce that you’re legit.', effort:'Easy', time:'10 min' },
+    { title:'Link your active social profiles from your site', d:'Add real links to the social accounts you actually use, and make sure the business name matches everywhere.', why:'AI corroborates your brand across the web. Consistent, linked profiles reinforce that you’re legit.', effort:'Easy', time:'10 min' },
   ];
 
   ISSUES = [
@@ -938,7 +938,7 @@ class Component extends DCLogic {
         youPct: Math.round(ai/100*100) + '%',
         themPct: Math.round(cScore/100*100) + '%',
         summary: cScore > ai
-          ? 'They currently signal stronger schema, clearer service content, and more authority proof — so AI is more likely to surface and recommend them over you today.'
+          ? 'They currently signal stronger schema, clearer service content, and more authority proof, so AI is more likely to surface and recommend them over you today.'
           : 'You hold a slight edge, but the gap is narrow. A focused push on schema and proof would lock in your advantage before they catch up.',
       };
     }
@@ -1252,10 +1252,10 @@ class Component extends DCLogic {
     // overall banner copy
     const aiBand = (c.ai||0) < 41 ? 'low' : ((c.ai||0) <= 70 ? 'mid' : 'high');
     const recBody = aiBand === 'low'
-      ? 'AI systems can barely understand or confidently recommend your business today — but the gaps are clear and fixable fast.'
+      ? 'AI systems can barely understand or confidently recommend your business today, but the gaps are clear and fixable fast.'
       : aiBand === 'mid'
       ? 'You have a foundation, but AI systems may struggle to confidently understand, cite, or recommend you over competitors.'
-      : "You're in good shape — now it's about pulling ahead, staying agent-ready, and defending your lead.";
+      : "You're in good shape. Now it's about pulling ahead, staying agent-ready, and defending your lead.";
 
     const execSummary = 'Your website has ' + (aiBand==='low' ? 'significant gaps' : aiBand==='mid' ? 'a partial foundation' : 'a strong foundation') +
       ' in how AI systems perceive it. The biggest wins are in structured data, buyer-intent content, and agent-readable signals. Addressing the items below would meaningfully improve how Google AI Mode, ChatGPT, Gemini, and Perplexity understand, trust, and recommend ' + (c.businessType || 'your business') + ' in ' + (c.city || 'your market') + '.';
@@ -1436,7 +1436,7 @@ class Component extends DCLogic {
     if (c.siteUnreachable) partialBits.push('we could not fully load your site (often bot protection)');
     else if (c.agentPartial) partialBits.push('some on-site checks could not be completed');
     if (c.aiPartial) partialBits.push('some AI visibility data sources were unavailable');
-    const partialNote = partialBits.length ? 'Partial scan: ' + partialBits.join(' and ') + ' — scores reflect only what we could measure. Re-scan later for a complete picture.' : '';
+    const partialNote = partialBits.length ? 'Partial scan: ' + partialBits.join(' and ') + '. Scores reflect only what we could measure. Re-scan later for a complete picture.' : '';
 
     return {
       isForm: s.screen==='form', showPartialNote: !!partialNote, partialNote, isTeaser: s.screen==='teaser', isContact: s.screen==='contact', isLoading: s.screen==='loading', isResults: s.screen==='results', isReport: s.screen==='report', isAdmin: s.screen==='admin',

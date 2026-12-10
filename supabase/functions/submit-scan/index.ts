@@ -557,7 +557,7 @@ Deno.serve(async (req) => {
       description: "Title or meta description is missing on your homepage, which weakens how both search and AI engines summarize you." });
     if (!site.home_measured) topIssues.push({
       title: "We couldn't fully read your site",
-      description: "Your homepage didn't load for our scanner — often bot protection (e.g. Cloudflare) blocking automated visitors. If AI crawlers are treated the same way, they can't read you either. Your Agent Readiness score reflects only what we could reach." });
+      description: "Your homepage didn't load for our scanner. This is often bot protection (e.g. Cloudflare) blocking automated visitors. If AI crawlers are treated the same way, they can't read you either. Your Agent Readiness score reflects only what we could reach." });
 
     if (site.home_measured && !site.json_ld) topOpportunities.push({
       title: "Add Schema markup",
