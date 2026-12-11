@@ -229,8 +229,9 @@ Deno.test("CRM handoff uses saved scores, existing profile and the allowed sourc
     equal(crm[0].body.firstName, "Existing");
     equal(crm[0].body.lastName, "Owner");
     equal(crm[0].body.phone, "+15555550123");
-    equal(crm[0].body.tags, ["ai-scanner-lead", "src-how-to-ai"]);
+    equal(crm[0].body.tags, ["ai-scanner-lead", "src-how-to-ai", "scan-report"]);
     const fields = Object.fromEntries(crm[0].body.customFields.map((f: any) => [f.key, f.field_value]));
+    equal(fields.scan_report_url, REPORT_URL);
     equal(fields.ai_visibility_score, "42"); equal(fields.agent_readiness_score, "78");
     equal(fields.chatgpt_mentions, "2"); equal(fields.overall_grade, "C");
     assert(!("consent_given" in crm[0].body));
@@ -353,4 +354,16 @@ Deno.test("the report link is returned only after unlock and only as a Leedly re
     equal(result.status, 409);
     assert(!JSON.stringify(result.data).includes("report.leedly.com"), "A blocked unlock must not leak the report link");
   });
+});
+
+Deno.test("CRM gets no report field or scan-report tag without a valid report link", async () => {
+  for (const stored of [null, "https://evil.example/r/7a1d2b30-5c4e-4f6a-9b8c-0d1e2f3a4b5c"]) {
+    await fixture({ crm: true, reportUrl: stored }, async (t) => {
+      const result = await t.request(unlock());
+      equal(result.data.crm_synced, true);
+      const crm = t.calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
+      equal(crm[0].body.tags, ["ai-scanner-lead"]);
+      assert(!crm[0].body.customFields.some((f: any) => f.key === "scan_report_url"));
+    });
+  }
 });
