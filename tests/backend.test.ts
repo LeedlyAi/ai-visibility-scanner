@@ -14,6 +14,7 @@ try {
 }
 
 const SCAN_ID = "1388c2e4-6697-4bfa-8906-c4b805460d61";
+const REPORT_URL = "https://report.leedly.com/r/7a1d2b30-5c4e-4f6a-9b8c-0d1e2f3a4b5c";
 const jsonResponse = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
   status, headers: { "Content-Type": "application/json" },
 });
@@ -37,6 +38,7 @@ type Options = {
   resultsStatus?: number;
   missingResults?: boolean;
   resultsThrow?: boolean;
+  reportUrl?: string | null;
 };
 
 async function fixture(options: Options, run: (test: any) => Promise<void>) {
@@ -50,6 +52,7 @@ async function fixture(options: Options, run: (test: any) => Promise<void>) {
     scan_request_id: SCAN_ID, ai_visibility_score: 42, agent_readiness_score: 78,
     overall_grade: "C", top_issues_json: [{ title: "Missing homepage description" }],
     technical_findings_json: { llm_mentions: { chatgpt_mentions: 2, measured: true } },
+    report_url: options.reportUrl === undefined ? REPORT_URL : options.reportUrl,
   };
   const originalFetch = globalThis.fetch;
   const originalGet = Deno.env.get;
@@ -123,7 +126,9 @@ Deno.test("email-only unlock saves exactly one completed scan and preserves prof
     equal(result.data.scan_request_id, SCAN_ID);
     equal(result.data.crm_status, "not_configured");
     equal(t.row(), { ...before, email: "reader@example.com" });
-    equal(t.calls.length, 2, "Only the lookup and conditional contact update should run");
+    equal(result.data.report_url, REPORT_URL);
+    equal(t.calls.length, 3, "Only the lookup, conditional contact update and report-link read should run");
+    equal(t.calls[2].url.searchParams.get("select"), "report_url");
   });
 });
 
@@ -185,7 +190,8 @@ Deno.test("same-email retries succeed without another update, notification or CR
     equal(result.status, 200);
     equal(result.data.contact_saved, true);
     equal(result.data.crm_status, "unchanged");
-    equal(t.calls.length, 1);
+    equal(result.data.report_url, REPORT_URL);
+    equal(t.calls.length, 2);
   });
 });
 
@@ -321,4 +327,30 @@ Deno.test("normal scan completion failures cannot return a successful, non-unloc
     assert(!JSON.stringify(data).includes("private completion fixture error"));
     equal(calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com").length, 0);
   }, 500);
+});
+
+Deno.test("the report link is returned only after unlock and only as a Leedly report URL", async () => {
+  const cases: Array<[string | null, string | null]> = [
+    [null, null],
+    ["https://evil.example/r/7a1d2b30-5c4e-4f6a-9b8c-0d1e2f3a4b5c", null],
+    ["https://report.leedly.com/r/not-a-scan", null],
+  ];
+  for (const [stored, expected] of cases) {
+    await fixture({ reportUrl: stored }, async (t) => {
+      const result = await t.request(unlock());
+      equal(result.status, 200);
+      equal(result.data.report_url, expected);
+    });
+  }
+  await fixture({ resultsThrow: true }, async (t) => {
+    const result = await t.request(unlock());
+    equal(result.status, 200, "A failed report-link read must not fail the unlock");
+    equal(result.data.contact_saved, true);
+    equal(result.data.report_url, null);
+  });
+  await fixture({ row: { id: SCAN_ID, normalized_domain: "example.com", status: "complete", email: "owner@example.com" } }, async (t) => {
+    const result = await t.request(unlock());
+    equal(result.status, 409);
+    assert(!JSON.stringify(result.data).includes("report.leedly.com"), "A blocked unlock must not leak the report link");
+  });
 });

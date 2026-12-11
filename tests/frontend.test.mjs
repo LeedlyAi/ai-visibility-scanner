@@ -166,3 +166,17 @@ test('starting a new scan invalidates the pending contact save even before new f
   request.resolve({contact_saved:true,scan_request_id:'old-scan'});await pending;
   assert.equal(app.state.screen,'loading');assert.equal(app.state.unlocked,false);assert.equal(events.length,0);
 });
+
+test('unlock links the Leedly report page when one exists and keeps the download otherwise',async()=>{
+  const url='https://report.leedly.com/r/7a1d2b30-5c4e-4f6a-9b8c-0d1e2f3a4b5c';
+  for (const [given,expected] of [[url,url],['https://evil.example/r/x',''],[undefined,'']]) {
+    const {app}=scanner();
+    app.state.current={...findings(),domain:'fixture.example',scanRequestId:'scan-123'};app.state.screen='teaser';app.state.form.email='reader@example.com';
+    app.callEdge=async()=>({contact_saved:true,scan_request_id:'scan-123',report_url:given});
+    await app.unlockReport();
+    assert.equal(app.state.unlocked,true);
+    assert.equal(app.state.current.reportUrl,expected);
+  }
+  assert.match(source,/href="\{\{ reportUrl \}\}"[^>]*>Open your full report</);
+  assert.match(source,/value="\{\{ noReportUrl \}\}"[^>]*><button class="cr-secondary"[^>]*>Download your report/);
+});

@@ -163,6 +163,20 @@ Deno.serve(async (req) => {
         return json(400, { error: "Enter a valid email address, such as you@example.com." });
       }
       const scanId = scan_request_id.toLowerCase();
+      // The visual report page exists only for fully measured scans (trigger
+      // set_scan_report_url). It is handed out only after the email unlock.
+      const reportUrlFor = async (): Promise<string | null> => {
+        try {
+          const r = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/scan_results?scan_request_id=eq.${scanId}&select=report_url&limit=1`, { headers: sbHeaders });
+          if (!r.ok) return null;
+          const rows = await r.json();
+          const url = Array.isArray(rows) ? rows[0]?.report_url : null;
+          return typeof url === "string" && /^https:\/\/report\.leedly\.com\/r\/[0-9a-f-]{36}$/i.test(url) ? url : null;
+        } catch (err) {
+          console.error("Report link lookup failed (non-fatal):", (err as Error).message);
+          return null;
+        }
+      };
       const scanFilter = `id=eq.${scanId}&normalized_domain=eq.${encodeURIComponent(normalized_domain)}&status=eq.complete`;
       const contactUrl = `${SUPABASE_URL}/rest/v1/scan_requests?${scanFilter}&select=id,email,name,phone,website_url,normalized_domain`;
       try {
@@ -173,7 +187,7 @@ Deno.serve(async (req) => {
         if (!saved || saved.id !== scanId) return json(404, { error: "We could not find your completed scan. Please run a new scan." });
         if (saved.email) {
           if (String(saved.email).trim().toLowerCase() === contactEmail) {
-            return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_status: "unchanged" });
+            return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_status: "unchanged", report_url: await reportUrlFor() });
           }
           return json(409, { error: "This report has already been unlocked. Run a new scan to use a different email address." });
         }
@@ -193,7 +207,7 @@ Deno.serve(async (req) => {
           if (!retry.ok) throw new Error("Contact verification returned HTTP " + retry.status);
           const current = await retry.json();
           if (Array.isArray(current) && current.length === 1 && current[0]?.id === scanId && String(current[0]?.email || "").toLowerCase() === contactEmail) {
-            return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_status: "unchanged" });
+            return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_status: "unchanged", report_url: await reportUrlFor() });
           }
           return json(409, { error: "We could not save your email for this scan. Please try again or run a new scan." });
         }
@@ -209,7 +223,7 @@ Deno.serve(async (req) => {
             crmStatus = "failed";
           }
         }
-        return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_synced: crmStatus === "synced", crm_status: crmStatus });
+        return json(200, { success: true, scan_request_id: scanId, contact_saved: true, crm_synced: crmStatus === "synced", crm_status: crmStatus, report_url: await reportUrlFor() });
       } catch (err) {
         console.error("Contact save failed:", (err as Error).message);
         return json(503, { error: "We could not save your email just now. Your scan is still available; please try again." });
