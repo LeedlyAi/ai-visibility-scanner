@@ -180,3 +180,17 @@ test('unlock links the Leedly report page when one exists and keeps the download
   assert.match(source,/href="\{\{ reportUrl \}\}"[^>]*>Open your full report</);
   assert.match(source,/value="\{\{ noReportUrl \}\}"[^>]*><button class="cr-secondary"[^>]*>Download your report/);
 });
+
+test('unlock preview lists only what this scan measured',()=>{
+  const {app}=scanner();
+  const full={apiTech:{site_checks:{home_measured:true,https_ok:true,title:false,meta_description:false,h1:true,json_ld:false,sitemap_measured:true,sitemap_xml:false},llm_mentions:{measured:true,chatgpt_mentions:3}},domain:'fixture.example'};
+  const items=app.unlockIncludes(full);
+  assert.equal(items[0].text,'4 fixes found on fixture.example, in recommended order');
+  assert.equal(JSON.stringify(items.filter(i=>i.cls==='cr-locked').map(i=>i.text)),JSON.stringify(app.measuredFixes(full).slice(1,4).map(f=>f.title)));
+  assert.ok(items.some(i=>i.text==='6 of 6 site checks, with what we found'));
+  assert.ok(items.some(i=>/scorecard page/.test(i.text)));
+  const blocked=app.unlockIncludes({apiTech:{site_checks:{home_measured:false},llm_mentions:{measured:false}},domain:'fixture.example'});
+  assert.equal(JSON.stringify(blocked.map(i=>i.text)),JSON.stringify(['Check-by-check results for fixture.example']));
+  assert.match(source,/<details class="cr-details" open="{{ detailsOpen }}">/);
+  assert.match(source,/rel="noopener nofollow">Open your full report/);
+});
