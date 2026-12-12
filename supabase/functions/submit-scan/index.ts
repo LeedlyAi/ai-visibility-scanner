@@ -55,7 +55,7 @@ Deno.serve(async (req) => {
       city_or_service_area, competitor_url, monthly_marketing_budget,
       main_goal, consent_given, scan_request_id } = body;
     // Where the visitor started, passed through as ?src= on the scan page. Only known values become a GHL tag.
-    const LEAD_SOURCES = new Set(["how-to-ai"]);
+    const LEAD_SOURCES = new Set(["how-to-ai", "skill-pr", "skill-launch", "talk"]);
     const leadSource = typeof body.lead_source === "string" && LEAD_SOURCES.has(body.lead_source.trim().toLowerCase())
       ? body.lead_source.trim().toLowerCase() : "";
 
