@@ -217,6 +217,18 @@ Deno.test("concurrent same-email claims converge while different-email claims ar
   }
 });
 
+Deno.test("skill and talk sources become GHL tags; unknown sources are dropped", async () => {
+  for (const [src, tag] of [["skill-pr", "src-skill-pr"], ["skill-launch", "src-skill-launch"], ["talk", "src-talk"], ["Talk ", "src-talk"], ["src-mcp", null]]) {
+    await fixture({ crm: true }, async (t) => {
+      const result = await t.request(unlock({ lead_source: src }));
+      equal(result.status, 200);
+      const crm = t.calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
+      equal(crm.length, 1);
+      equal(crm[0].body.tags, tag ? ["ai-scanner-lead", tag] : ["ai-scanner-lead"]);
+    });
+  }
+});
+
 Deno.test("CRM handoff uses saved scores, existing profile and the allowed source tag", async () => {
   await fixture({ crm: true }, async (t) => {
     const result = await t.request(unlock({ lead_source: "how-to-ai" }));
