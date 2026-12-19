@@ -276,28 +276,29 @@ Deno.serve(async (req) => {
       .split(",").map((x) => x.trim()).filter(Boolean);
     const skipRateLimit = !viaGateway && teamIps.includes(clientIp);
     if (!skipRateLimit) try {
-      const hourAgo = new Date(Date.now() - 3600_000).toISOString();
-      const dayAgo = new Date(Date.now() - 86400_000).toISOString();
-      const [ipHour, ipDay, domDay] = await Promise.all([
-        sbSelect(`rate_limits?identifier=eq.${encodeURIComponent(clientIp)}&kind=eq.ip&created_at=gte.${hourAgo}&select=id`),
-        sbSelect(`rate_limits?identifier=eq.${encodeURIComponent(clientIp)}&kind=eq.ip&created_at=gte.${dayAgo}&select=id`),
-        sbSelect(`rate_limits?identifier=eq.${encodeURIComponent(normalized_domain)}&kind=eq.domain&created_at=gte.${dayAgo}&select=id`),
-      ]);
-      if (!Array.isArray(ipHour) || !Array.isArray(ipDay) || !Array.isArray(domDay)) {
-        throw new Error("rate limit counts unavailable");
-      }
+      // One atomic Postgres call (claim_scan_slot): counts and inserts under an advisory lock,
+      // so parallel requests cannot all pass the same check before any row lands.
       const ipCaps = viaGateway ? GATEWAY_RATE_LIMITS : RATE_LIMITS;
-      if (ipHour.length >= ipCaps.ip_per_hour ||
-          ipDay.length >= ipCaps.ip_per_day) {
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/claim_scan_slot`, {
+        method: "POST",
+        headers: sbHeaders,
+        body: JSON.stringify({
+          p_ip: clientIp,
+          p_domain: normalized_domain,
+          p_ip_per_hour: ipCaps.ip_per_hour,
+          p_ip_per_day: ipCaps.ip_per_day,
+          p_domain_per_day: RATE_LIMITS.domain_per_day,
+        }),
+      });
+      if (!resp.ok) throw new Error("claim_scan_slot failed: " + resp.status);
+      const verdict = await resp.json();
+      if (verdict === "ip_limit") {
         return json(429, { error: "Too many scans from this connection. Try again in an hour." });
       }
-      if (domDay.length >= RATE_LIMITS.domain_per_day) {
+      if (verdict === "domain_limit") {
         return json(429, { error: "This domain was already scanned several times today. Try again tomorrow." });
       }
-      await Promise.all([
-        sbInsert("rate_limits", { identifier: clientIp, kind: "ip" }),
-        sbInsert("rate_limits", { identifier: normalized_domain, kind: "domain" }),
-      ]);
+      if (verdict !== "ok") throw new Error("claim_scan_slot returned " + JSON.stringify(verdict));
     } catch (e) {
       console.error("Rate limit check failed, scan refused:", (e as Error).message);
       return json(503, { error: "The scanner is busy right now. Please try again in a few minutes." });

@@ -268,6 +268,7 @@ type ScanOptions = {
   headers?: Record<string, string>;
   env?: Record<string, string>;
   rateLimitStatus?: number;
+  limiterVerdict?: unknown;
 };
 
 async function normalScanFixture(run: (test: any) => Promise<void>, completionStatus = 200, opts: ScanOptions = {}) {
@@ -301,8 +302,9 @@ async function normalScanFixture(run: (test: any) => Promise<void>, completionSt
     }
     if (url.hostname === "services.leadconnectorhq.com") return jsonResponse({ contact: { id: "fixture-contact" } });
     equal(url.hostname, "fixture.supabase.co", "Normal scan attempted an unexpected external request");
-    if (method === "GET" && url.pathname === "/rest/v1/rate_limits" && opts.rateLimitStatus) {
-      return jsonResponse({ message: "fixture limiter outage" }, opts.rateLimitStatus);
+    if (url.pathname === "/rest/v1/rpc/claim_scan_slot") {
+      if (opts.rateLimitStatus) return jsonResponse({ message: "fixture limiter outage" }, opts.rateLimitStatus);
+      return jsonResponse(opts.limiterVerdict ?? "ok");
     }
     if (method === "GET") return jsonResponse([]);
     if (method === "PATCH") return jsonResponse({ message: "private completion fixture error" }, completionStatus);
@@ -381,8 +383,8 @@ Deno.test("the report link is returned only after unlock and only as a Leedly re
 
 const GATEWAY_SECRET = "fixture-gateway-secret-0123456789abcdef";
 const limiterIds = (calls: any[]) => calls
-  .filter((c) => c.url.pathname === "/rest/v1/rate_limits" && c.method === "POST" && c.body.kind === "ip")
-  .map((c) => c.body.identifier);
+  .filter((c) => c.url.pathname === "/rest/v1/rpc/claim_scan_slot" && c.method === "POST")
+  .map((c) => c.body.p_ip);
 
 Deno.test("the limiter counts the Cloudflare client IP, never a caller-written x-forwarded-for", async () => {
   await normalScanFixture(async ({ response, calls }) => {
@@ -439,5 +441,44 @@ Deno.test("without the gateway secret, mcp source, forwarded IP and report link 
     env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET },
     headers: { "x-leedly-gateway-key": "wrong-secret-wrong-secret-wrong-secr", "x-leedly-client-ip": "203.0.113.9", "cf-connecting-ip": "69.243.71.111" },
     body: { website_url: "example.com", email: "owner@example.com", consent_given: true, lead_source: "mcp" },
+  });
+});
+
+Deno.test("the limiter is one atomic claim with the right caps, and never a check-then-insert", async () => {
+  await normalScanFixture(async ({ response, calls }) => {
+    equal(response.status, 200);
+    const claims = calls.filter((c: any) => c.url.pathname === "/rest/v1/rpc/claim_scan_slot");
+    equal(claims.length, 1);
+    equal(claims[0].body, { p_ip: "69.243.71.111", p_domain: "example.com", p_ip_per_hour: 15, p_ip_per_day: 60, p_domain_per_day: 6 });
+    equal(calls.filter((c: any) => c.url.pathname === "/rest/v1/rate_limits").length, 0, "No direct rate_limits reads or writes");
+  }, 200, { headers: { "cf-connecting-ip": "69.243.71.111" } });
+});
+
+for (const [verdict, needle] of [["ip_limit", "Too many scans"], ["domain_limit", "already scanned"]]) {
+  Deno.test(`a ${verdict} verdict returns 429 before any paid call or stored scan`, async () => {
+    await normalScanFixture(async ({ response, data, calls }) => {
+      equal(response.status, 429);
+      assert(String(data.error).includes(needle));
+      equal(calls.filter((c: any) => c.url.hostname === "api.dataforseo.com").length, 0);
+      equal(calls.filter((c: any) => c.url.pathname === "/rest/v1/scan_requests").length, 0);
+    }, 200, { limiterVerdict: verdict, headers: { "cf-connecting-ip": "69.243.71.111" } });
+  });
+}
+
+Deno.test("an unexpected limiter verdict fails closed with 503", async () => {
+  await normalScanFixture(async ({ response, calls }) => {
+    equal(response.status, 503);
+    equal(calls.filter((c: any) => c.url.hostname === "api.dataforseo.com").length, 0);
+  }, 200, { limiterVerdict: { surprise: true }, headers: { "cf-connecting-ip": "69.243.71.111" } });
+});
+
+Deno.test("MCP gateway claims use the gateway IP caps", async () => {
+  await normalScanFixture(async ({ calls }) => {
+    const claim = calls.find((c: any) => c.url.pathname === "/rest/v1/rpc/claim_scan_slot");
+    equal([claim.body.p_ip, claim.body.p_ip_per_hour, claim.body.p_ip_per_day, claim.body.p_domain_per_day], ["mcp:203.0.113.9", 60, 150, 6]);
+  }, 200, {
+    env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET },
+    headers: { "x-leedly-gateway-key": GATEWAY_SECRET, "x-leedly-client-ip": "203.0.113.9" },
+    body: { website_url: "example.com", lead_source: "mcp" },
   });
 });
