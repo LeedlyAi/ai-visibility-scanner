@@ -168,6 +168,12 @@ Deno.serve(async (req) => {
           { key: "scan_top_issues", field_value: issues.map((i: any) => i.title).join("; ") || "None found" },
         ];
         if (typeof mentions === "number") customFields.push({ key: "chatgpt_mentions", field_value: String(mentions) });
+        // Fully measured scans have a report.leedly.com page. The field and the
+        // scan-report tag let the GHL follow-up send that link, and only that link.
+        const reportUrl = isReportUrl(result.report_url) ? result.report_url : null;
+        if (reportUrl) customFields.push({ key: "scan_report_url", field_value: reportUrl });
+        const tags = leadSource ? ["ai-scanner-lead", "src-" + leadSource] : ["ai-scanner-lead"];
+        if (reportUrl) tags.push("scan-report");
         const resp = await fetchWithTimeout("https://services.leadconnectorhq.com/contacts/upsert", {
           method: "POST",
           headers: { "Authorization": "Bearer " + GHL_API_KEY, "Version": "2021-07-28", "Content-Type": "application/json" },
@@ -178,7 +184,7 @@ Deno.serve(async (req) => {
             lastName: nameParts.length > 1 ? nameParts.slice(1).join(" ") : undefined,
             phone: contact.phone || undefined,
             website: contact.website_url || undefined,
-            tags: leadSource ? ["ai-scanner-lead", "src-" + leadSource] : ["ai-scanner-lead"],
+            tags,
             customFields,
           }),
         });
@@ -252,7 +258,7 @@ Deno.serve(async (req) => {
         let crmStatus = "not_configured";
         if (Deno.env.get("GHL_API_KEY") && Deno.env.get("GHL_LOCATION_ID")) {
           try {
-            const resultResponse = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/scan_results?scan_request_id=eq.${scanId}&select=ai_visibility_score,agent_readiness_score,overall_grade,top_issues_json,technical_findings_json&limit=1`, { headers: sbHeaders });
+            const resultResponse = await fetchWithTimeout(`${SUPABASE_URL}/rest/v1/scan_results?scan_request_id=eq.${scanId}&select=ai_visibility_score,agent_readiness_score,overall_grade,top_issues_json,technical_findings_json,report_url&limit=1`, { headers: sbHeaders });
             if (!resultResponse.ok) throw new Error("Saved results returned HTTP " + resultResponse.status);
             const results = await resultResponse.json();
             crmStatus = await syncCrm({ ...saved, email: contactEmail }, results?.[0]);
@@ -671,7 +677,7 @@ Deno.serve(async (req) => {
       await syncCrm({ email: crmEmail, name, phone, website_url, normalized_domain }, {
         ai_visibility_score: aiVisibilityScore, agent_readiness_score: agentReadinessScore,
         overall_grade: grade, top_issues_json: topIssues.slice(0, 3),
-        technical_findings_json: technicalFindings,
+        technical_findings_json: technicalFindings, report_url: savedResult?.report_url,
       });
     }
 

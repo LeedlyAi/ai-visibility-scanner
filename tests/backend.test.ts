@@ -224,7 +224,7 @@ Deno.test("skill and talk sources become GHL tags; unknown sources are dropped",
       equal(result.status, 200);
       const crm = t.calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
       equal(crm.length, 1);
-      equal(crm[0].body.tags, tag ? ["ai-scanner-lead", tag] : ["ai-scanner-lead"]);
+      equal(crm[0].body.tags, tag ? ["ai-scanner-lead", tag, "scan-report"] : ["ai-scanner-lead", "scan-report"]);
     });
   }
 });
@@ -241,8 +241,9 @@ Deno.test("CRM handoff uses saved scores, existing profile and the allowed sourc
     equal(crm[0].body.firstName, "Existing");
     equal(crm[0].body.lastName, "Owner");
     equal(crm[0].body.phone, "+15555550123");
-    equal(crm[0].body.tags, ["ai-scanner-lead", "src-how-to-ai"]);
+    equal(crm[0].body.tags, ["ai-scanner-lead", "src-how-to-ai", "scan-report"]);
     const fields = Object.fromEntries(crm[0].body.customFields.map((f: any) => [f.key, f.field_value]));
+    equal(fields.scan_report_url, REPORT_URL);
     equal(fields.ai_visibility_score, "42"); equal(fields.agent_readiness_score, "78");
     equal(fields.chatgpt_mentions, "2"); equal(fields.overall_grade, "C");
     assert(!("consent_given" in crm[0].body));
@@ -341,7 +342,7 @@ Deno.test("normal scans retain scoring and the existing one-step CRM handoff", a
     equal(crm.length, 1);
     equal(crm[0].body.firstName, "Test");
     equal(crm[0].body.lastName, "Owner");
-    equal(crm[0].body.tags, ["ai-scanner-lead"]);
+    equal(crm[0].body.tags, ["ai-scanner-lead", "scan-report"]);
   });
 });
 
@@ -379,6 +380,18 @@ Deno.test("the report link is returned only after unlock and only as a Leedly re
     equal(result.status, 409);
     assert(!JSON.stringify(result.data).includes("report.leedly.com"), "A blocked unlock must not leak the report link");
   });
+});
+
+Deno.test("CRM gets no report field or scan-report tag without a valid report link", async () => {
+  for (const stored of [null, "https://evil.example/r/7a1d2b30-5c4e-4f6a-9b8c-0d1e2f3a4b5c"]) {
+    await fixture({ crm: true, reportUrl: stored }, async (t) => {
+      const result = await t.request(unlock());
+      equal(result.data.crm_synced, true);
+      const crm = t.calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
+      equal(crm[0].body.tags, ["ai-scanner-lead"]);
+      assert(!crm[0].body.customFields.some((f: any) => f.key === "scan_report_url"));
+    });
+  }
 });
 
 const GATEWAY_SECRET = "fixture-gateway-secret-0123456789abcdef";
@@ -422,7 +435,7 @@ Deno.test("MCP gateway calls with email and consent become a src-mcp contact", a
     equal(response.status, 200);
     const crm = calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
     equal(crm.length, 1);
-    equal(crm[0].body.tags, ["ai-scanner-lead", "src-mcp"]);
+    equal(crm[0].body.tags, ["ai-scanner-lead", "src-mcp", "scan-report"]);
   }, 200, {
     env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET },
     headers: { "x-leedly-gateway-key": GATEWAY_SECRET, "x-leedly-client-ip": "203.0.113.9" },
@@ -436,7 +449,7 @@ Deno.test("without the gateway secret, mcp source, forwarded IP and report link 
     equal(limiterIds(calls), ["69.243.71.111"]);
     assert(!("report_url" in data), "Web scans keep the email unlock gate");
     const crm = calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
-    equal(crm[0].body.tags, ["ai-scanner-lead"]);
+    equal(crm[0].body.tags, ["ai-scanner-lead", "scan-report"]);
   }, 200, {
     env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET },
     headers: { "x-leedly-gateway-key": "wrong-secret-wrong-secret-wrong-secr", "x-leedly-client-ip": "203.0.113.9", "cf-connecting-ip": "69.243.71.111" },
