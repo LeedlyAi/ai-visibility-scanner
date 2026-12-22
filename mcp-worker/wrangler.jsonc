@@ -1,0 +1,27 @@
+// Leedly AI Visibility MCP (closed preview, Clayton approved the build in preview 2026-12-12).
+// workers.dev only: no route, no custom domain, until Clayton says go. See README.md.
+// Secrets: MCP_GATEWAY_SECRET, ADMIN_TOKEN, optional ALERT_SLACK_WEBHOOK or SLACK_BOT_TOKEN + SLACK_ALERT_CHANNEL.
+{
+  "name": "leedly-ai-visibility-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "SCANNER_URL": "https://ywhhzhhbfzkcknljlwow.supabase.co/functions/v1/submit-scan",
+    // Public anon key, the same one the leedly.com scanner page ships.
+    "SCANNER_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl3aGh6aGhiZnprY2tubGpsd293Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI5MTU3MTgsImV4cCI6MjA5ODQ5MTcxOH0.vbm2slqTTtNJS_nVYqM2PzJUbD-etYVLCFTtGL-SZK0",
+    "OPEN_MODE": "false",
+    "GLOBAL_NEW_DOMAINS_PER_DAY": "100",
+    "GLOBAL_CALLS_PER_DAY": "400",
+    "IP_PER_HOUR": "60",
+    "IP_PER_DAY": "120",
+    "COST_PER_NEW_DOMAIN_USD": "0.127",
+    "BOOK_URL": "https://leedly.com/contact-us/?src=mcp"
+  },
+  "kv_namespaces": [{ "binding": "KEYS", "id": "26cc5f0d56c4452eaf897fb0a193b113" }],
+  "durable_objects": { "bindings": [{ "name": "LIMITER", "class_name": "Limiter" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Limiter"] }],
+  "triggers": { "crons": ["17 4 * * *"] },
+  "observability": { "enabled": true }
+}

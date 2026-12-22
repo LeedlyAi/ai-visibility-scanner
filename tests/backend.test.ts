@@ -217,6 +217,18 @@ Deno.test("concurrent same-email claims converge while different-email claims ar
   }
 });
 
+Deno.test("skill and talk sources become GHL tags; unknown sources are dropped", async () => {
+  for (const [src, tag] of [["skill-pr", "src-skill-pr"], ["skill-launch", "src-skill-launch"], ["talk", "src-talk"], ["Talk ", "src-talk"], ["src-mcp", null]]) {
+    await fixture({ crm: true }, async (t) => {
+      const result = await t.request(unlock({ lead_source: src }));
+      equal(result.status, 200);
+      const crm = t.calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
+      equal(crm.length, 1);
+      equal(crm[0].body.tags, tag ? ["ai-scanner-lead", tag, "scan-report"] : ["ai-scanner-lead", "scan-report"]);
+    });
+  }
+});
+
 Deno.test("CRM handoff uses saved scores, existing profile and the allowed source tag", async () => {
   await fixture({ crm: true }, async (t) => {
     const result = await t.request(unlock({ lead_source: "how-to-ai" }));
@@ -252,7 +264,15 @@ Deno.test("CRM and saved-result outages do not reverse a successful contact save
   }
 });
 
-async function normalScanFixture(run: (test: any) => Promise<void>, completionStatus = 200) {
+type ScanOptions = {
+  body?: Record<string, unknown>;
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  rateLimitStatus?: number;
+  limiterVerdict?: unknown;
+};
+
+async function normalScanFixture(run: (test: any) => Promise<void>, completionStatus = 200, opts: ScanOptions = {}) {
   const originalFetch = globalThis.fetch;
   const originalGet = Deno.env.get;
   const calls: Array<{ url: URL; method: string; body: any }> = [];
@@ -260,7 +280,8 @@ async function normalScanFixture(run: (test: any) => Promise<void>, completionSt
     SUPABASE_URL: "https://fixture.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "fixture-server-key",
     DATAFORSEO_LOGIN: "fixture", DATAFORSEO_PASSWORD: "fixture",
     GHL_API_KEY: "fixture-crm-key", GHL_LOCATION_ID: "fixture-location",
-  }[name])) as typeof Deno.env.get;
+    ...(opts.env || {}),
+  } as Record<string, string>)[name]) as typeof Deno.env.get;
   globalThis.fetch = (async (input: any, init: RequestInit = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     const method = init.method || "GET";
@@ -282,15 +303,20 @@ async function normalScanFixture(run: (test: any) => Promise<void>, completionSt
     }
     if (url.hostname === "services.leadconnectorhq.com") return jsonResponse({ contact: { id: "fixture-contact" } });
     equal(url.hostname, "fixture.supabase.co", "Normal scan attempted an unexpected external request");
+    if (url.pathname === "/rest/v1/rpc/claim_scan_slot") {
+      if (opts.rateLimitStatus) return jsonResponse({ message: "fixture limiter outage" }, opts.rateLimitStatus);
+      return jsonResponse(opts.limiterVerdict ?? "ok");
+    }
     if (method === "GET") return jsonResponse([]);
     if (method === "PATCH") return jsonResponse({ message: "private completion fixture error" }, completionStatus);
     equal(method, "POST");
+    if (url.pathname.endsWith("/scan_results")) return jsonResponse([{ id: "fixture-row", report_url: REPORT_URL }]);
     return jsonResponse([{ id: url.pathname.endsWith("/scan_requests") ? SCAN_ID : "fixture-row" }]);
   }) as typeof fetch;
   try {
     const response = await handler(new Request("https://fixture.supabase.co/functions/v1/submit-scan", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ website_url: "https://example.com/", email: "reader@example.com", name: "Test Owner", consent_given: false }),
+      method: "POST", headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      body: JSON.stringify(opts.body || { website_url: "https://example.com/", email: "reader@example.com", name: "Test Owner", consent_given: false }),
     }));
     const data = await response.json();
     await run({ response, data, calls });
@@ -316,7 +342,7 @@ Deno.test("normal scans retain scoring and the existing one-step CRM handoff", a
     equal(crm.length, 1);
     equal(crm[0].body.firstName, "Test");
     equal(crm[0].body.lastName, "Owner");
-    equal(crm[0].body.tags, ["ai-scanner-lead"]);
+    equal(crm[0].body.tags, ["ai-scanner-lead", "scan-report"]);
   });
 });
 
@@ -366,4 +392,106 @@ Deno.test("CRM gets no report field or scan-report tag without a valid report li
       assert(!crm[0].body.customFields.some((f: any) => f.key === "scan_report_url"));
     });
   }
+});
+
+const GATEWAY_SECRET = "fixture-gateway-secret-0123456789abcdef";
+const limiterIds = (calls: any[]) => calls
+  .filter((c) => c.url.pathname === "/rest/v1/rpc/claim_scan_slot" && c.method === "POST")
+  .map((c) => c.body.p_ip);
+
+Deno.test("the limiter counts the Cloudflare client IP, never a caller-written x-forwarded-for", async () => {
+  await normalScanFixture(async ({ response, calls }) => {
+    equal(response.status, 200);
+    equal(limiterIds(calls), ["69.243.71.111"]);
+  }, 200, { headers: { "x-forwarded-for": "1.2.3.4, 69.243.71.111", "cf-connecting-ip": "69.243.71.111" } });
+});
+
+Deno.test("a limiter outage refuses the scan before any paid call", async () => {
+  await normalScanFixture(async ({ response, data, calls }) => {
+    equal(response.status, 503);
+    assert(!data.success);
+    equal(calls.filter((c: any) => c.url.hostname === "api.dataforseo.com").length, 0);
+    equal(calls.filter((c: any) => c.url.pathname === "/rest/v1/scan_requests").length, 0);
+  }, 200, { rateLimitStatus: 500, headers: { "cf-connecting-ip": "69.243.71.111" } });
+});
+
+Deno.test("MCP gateway calls: forwarded IP, scores only without consent, report link returned", async () => {
+  await normalScanFixture(async ({ response, data, calls }) => {
+    equal(response.status, 200);
+    equal(limiterIds(calls), ["mcp:203.0.113.9"]);
+    equal(calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com").length, 0, "No consent, no CRM contact");
+    const req = calls.find((c: any) => c.url.pathname === "/rest/v1/scan_requests" && c.method === "POST");
+    equal(req.body.email, null, "No consent, no stored email");
+    equal(data.report_url, REPORT_URL);
+  }, 200, {
+    env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET, TEAM_ALLOWLIST_IPS: "203.0.113.9" },
+    headers: { "x-leedly-gateway-key": GATEWAY_SECRET, "x-leedly-client-ip": "203.0.113.9", "cf-connecting-ip": "2a06:98c0:3600::103" },
+    body: { website_url: "example.com", email: "owner@example.com", lead_source: "mcp" },
+  });
+});
+
+Deno.test("MCP gateway calls with email and consent become a src-mcp contact", async () => {
+  await normalScanFixture(async ({ response, calls }) => {
+    equal(response.status, 200);
+    const crm = calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
+    equal(crm.length, 1);
+    equal(crm[0].body.tags, ["ai-scanner-lead", "src-mcp", "scan-report"]);
+  }, 200, {
+    env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET },
+    headers: { "x-leedly-gateway-key": GATEWAY_SECRET, "x-leedly-client-ip": "203.0.113.9" },
+    body: { website_url: "example.com", email: "owner@example.com", consent_given: true, lead_source: "mcp" },
+  });
+});
+
+Deno.test("without the gateway secret, mcp source, forwarded IP and report link are all ignored", async () => {
+  await normalScanFixture(async ({ response, data, calls }) => {
+    equal(response.status, 200);
+    equal(limiterIds(calls), ["69.243.71.111"]);
+    assert(!("report_url" in data), "Web scans keep the email unlock gate");
+    const crm = calls.filter((c: any) => c.url.hostname === "services.leadconnectorhq.com");
+    equal(crm[0].body.tags, ["ai-scanner-lead", "scan-report"]);
+  }, 200, {
+    env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET },
+    headers: { "x-leedly-gateway-key": "wrong-secret-wrong-secret-wrong-secr", "x-leedly-client-ip": "203.0.113.9", "cf-connecting-ip": "69.243.71.111" },
+    body: { website_url: "example.com", email: "owner@example.com", consent_given: true, lead_source: "mcp" },
+  });
+});
+
+Deno.test("the limiter is one atomic claim with the right caps, and never a check-then-insert", async () => {
+  await normalScanFixture(async ({ response, calls }) => {
+    equal(response.status, 200);
+    const claims = calls.filter((c: any) => c.url.pathname === "/rest/v1/rpc/claim_scan_slot");
+    equal(claims.length, 1);
+    equal(claims[0].body, { p_ip: "69.243.71.111", p_domain: "example.com", p_ip_per_hour: 15, p_ip_per_day: 60, p_domain_per_day: 6 });
+    equal(calls.filter((c: any) => c.url.pathname === "/rest/v1/rate_limits").length, 0, "No direct rate_limits reads or writes");
+  }, 200, { headers: { "cf-connecting-ip": "69.243.71.111" } });
+});
+
+for (const [verdict, needle] of [["ip_limit", "Too many scans"], ["domain_limit", "already scanned"]]) {
+  Deno.test(`a ${verdict} verdict returns 429 before any paid call or stored scan`, async () => {
+    await normalScanFixture(async ({ response, data, calls }) => {
+      equal(response.status, 429);
+      assert(String(data.error).includes(needle));
+      equal(calls.filter((c: any) => c.url.hostname === "api.dataforseo.com").length, 0);
+      equal(calls.filter((c: any) => c.url.pathname === "/rest/v1/scan_requests").length, 0);
+    }, 200, { limiterVerdict: verdict, headers: { "cf-connecting-ip": "69.243.71.111" } });
+  });
+}
+
+Deno.test("an unexpected limiter verdict fails closed with 503", async () => {
+  await normalScanFixture(async ({ response, calls }) => {
+    equal(response.status, 503);
+    equal(calls.filter((c: any) => c.url.hostname === "api.dataforseo.com").length, 0);
+  }, 200, { limiterVerdict: { surprise: true }, headers: { "cf-connecting-ip": "69.243.71.111" } });
+});
+
+Deno.test("MCP gateway claims use the gateway IP caps", async () => {
+  await normalScanFixture(async ({ calls }) => {
+    const claim = calls.find((c: any) => c.url.pathname === "/rest/v1/rpc/claim_scan_slot");
+    equal([claim.body.p_ip, claim.body.p_ip_per_hour, claim.body.p_ip_per_day, claim.body.p_domain_per_day], ["mcp:203.0.113.9", 60, 150, 6]);
+  }, 200, {
+    env: { MCP_GATEWAY_SECRET: GATEWAY_SECRET },
+    headers: { "x-leedly-gateway-key": GATEWAY_SECRET, "x-leedly-client-ip": "203.0.113.9" },
+    body: { website_url: "example.com", lead_source: "mcp" },
+  });
 });

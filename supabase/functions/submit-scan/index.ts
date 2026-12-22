@@ -11,7 +11,10 @@
 //   Agent Readiness = on-site checks: HTTPS, JSON-LD schema, robots.txt AI-crawler access,
 //                     llms.txt, sitemap.xml, title/meta/H1/OpenGraph (0-100)
 // Cost controls: scan_cache reuses API findings per domain for 7 days; rate_limits caps
-// per-IP and per-domain scan frequency. LLM Mentions costs ~$0.10/call, so cache matters.
+// per-IP and per-domain scan frequency. A cache-miss scan costs about $0.127 (DataForSEO price list,
+// appendix/user_data 2026-12-18: SERP live advanced $0.002, backlinks summary $0.024 + $0.000036,
+// LLM mentions aggregated $0.10 + $0.001), so cache matters.
+// Optional: MCP_GATEWAY_SECRET (shared with the leedly-ai-visibility-mcp Worker), TEAM_ALLOWLIST_IPS
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -25,6 +28,10 @@ const RATE_LIMITS = {
   ip_per_day: 60,
   domain_per_day: 6,
 };
+// MCP gateway callers are counted per forwarded IP ("mcp:<ip>"). A talk room shares one Wi-Fi IP,
+// so the per-IP caps are higher here; the Worker's own per-key, per-IP and global daily caps
+// (default 100 new domains a day) are the real spend control. The per-domain cap is unchanged.
+const GATEWAY_RATE_LIMITS = { ip_per_hour: 60, ip_per_day: 150 };
 
 const AI_CRAWLERS = ["GPTBot", "ClaudeBot", "PerplexityBot", "Google-Extended"];
 
@@ -44,6 +51,32 @@ async function fetchWithTimeout(url: string, opts: RequestInit = {}, ms = 6000) 
   }
 }
 
+function isReportUrl(url: unknown): url is string {
+  return typeof url === "string" && /^https:\/\/report\.leedly\.com\/r\/[0-9a-f-]{36}$/i.test(url);
+}
+
+// Constant-time compare of the MCP Worker's shared secret. No secret configured = no gateway.
+function gatewayKeyMatches(given: string | null, secret: string | undefined): boolean {
+  if (!secret || secret.length < 32 || !given || given.length !== secret.length) return false;
+  let diff = 0;
+  for (let i = 0; i < secret.length; i++) diff |= secret.charCodeAt(i) ^ given.charCodeAt(i);
+  return diff === 0;
+}
+
+// Who the limiter counts. Supabase sits behind Cloudflare, which sets cf-connecting-ip itself
+// (2026-12-17 function_edge_logs: it equals x-real-ip and the visitor's real IP). The MCP Worker's
+// own IP is a shared Cloudflare address, so it forwards each MCP caller's IP in x-leedly-client-ip,
+// trusted only with the gateway secret and counted under an "mcp:" prefix.
+const IP_RE = /^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]{2,39})$/i;
+function clientIdentifier(req: Request, viaGateway: boolean): string {
+  if (viaGateway) {
+    const fwd = (req.headers.get("x-leedly-client-ip") || "").trim();
+    return IP_RE.test(fwd) ? "mcp:" + fwd.toLowerCase() : "mcp:unknown";
+  }
+  const ip = (req.headers.get("cf-connecting-ip") || req.headers.get("x-real-ip") || "").trim();
+  return IP_RE.test(ip) ? ip.toLowerCase() : "unknown";
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: CORS_HEADERS });
@@ -54,8 +87,14 @@ Deno.serve(async (req) => {
     const { website_url, name, email, phone, business_type,
       city_or_service_area, competitor_url, monthly_marketing_budget,
       main_goal, consent_given, scan_request_id } = body;
+    // Calls from the Leedly AI Visibility MCP Worker carry a shared secret. Only those calls may
+    // name a forwarded client IP, use the "mcp" lead source, or get the report link without the
+    // email unlock. Everyone else is identified by the IP Cloudflare saw (cf-connecting-ip),
+    // never by x-forwarded-for, which the caller can write.
+    const viaGateway = gatewayKeyMatches(req.headers.get("x-leedly-gateway-key"), Deno.env.get("MCP_GATEWAY_SECRET"));
     // Where the visitor started, passed through as ?src= on the scan page. Only known values become a GHL tag.
-    const LEAD_SOURCES = new Set(["how-to-ai"]);
+    const LEAD_SOURCES = new Set(["how-to-ai", "skill-pr", "skill-launch", "talk"]);
+    if (viaGateway) LEAD_SOURCES.add("mcp");
     const leadSource = typeof body.lead_source === "string" && LEAD_SOURCES.has(body.lead_source.trim().toLowerCase())
       ? body.lead_source.trim().toLowerCase() : "";
 
@@ -69,8 +108,7 @@ Deno.serve(async (req) => {
       return json(400, { error: "That doesn't look like a valid website address." });
     }
 
-    const clientIp = (req.headers.get("x-forwarded-for") || "unknown")
-      .split(",")[0].trim();
+    const clientIp = clientIdentifier(req, viaGateway);
 
     const authHeader = "Basic " + btoa(
       Deno.env.get("DATAFORSEO_LOGIN") + ":" + Deno.env.get("DATAFORSEO_PASSWORD")
@@ -113,7 +151,6 @@ Deno.serve(async (req) => {
     // The contact-only route reuses the completed scan. CRM sync is a separate,
     // non-fatal handoff: a saved email still unlocks the existing report if GHL
     // is temporarily unavailable. Never imply marketing consent from an email.
-    const REPORT_URL_RE = /^https:\/\/report\.leedly\.com\/r\/[0-9a-f-]{36}$/i;
     async function syncCrm(contact: any, result: any): Promise<string> {
       const GHL_API_KEY = Deno.env.get("GHL_API_KEY");
       const GHL_LOCATION_ID = Deno.env.get("GHL_LOCATION_ID");
@@ -133,7 +170,7 @@ Deno.serve(async (req) => {
         if (typeof mentions === "number") customFields.push({ key: "chatgpt_mentions", field_value: String(mentions) });
         // Fully measured scans have a report.leedly.com page. The field and the
         // scan-report tag let the GHL follow-up send that link, and only that link.
-        const reportUrl = typeof result.report_url === "string" && REPORT_URL_RE.test(result.report_url) ? result.report_url : null;
+        const reportUrl = isReportUrl(result.report_url) ? result.report_url : null;
         if (reportUrl) customFields.push({ key: "scan_report_url", field_value: reportUrl });
         const tags = leadSource ? ["ai-scanner-lead", "src-" + leadSource] : ["ai-scanner-lead"];
         if (reportUrl) tags.push("scan-report");
@@ -178,7 +215,7 @@ Deno.serve(async (req) => {
           if (!r.ok) return null;
           const rows = await r.json();
           const url = Array.isArray(rows) ? rows[0]?.report_url : null;
-          return typeof url === "string" && REPORT_URL_RE.test(url) ? url : null;
+          return isReportUrl(url) ? url : null;
         } catch (err) {
           console.error("Report link lookup failed (non-fatal):", (err as Error).message);
           return null;
@@ -237,39 +274,49 @@ Deno.serve(async (req) => {
       }
     }
 
-    // --- Rate limiting (fail open: a rate-limit outage must not kill scans) ---
+    // --- Rate limiting (fails closed: if the limiter can't count, no paid scan runs) ---
     // Team IPs (comma-separated TEAM_ALLOWLIST_IPS secret) skip the limiter so
-    // internal testing/demos don't lock people out.
+    // internal testing/demos don't lock people out. MCP traffic never skips it here:
+    // the MCP Worker enforces its own per-key, per-IP and global daily limits first.
     const teamIps = (Deno.env.get("TEAM_ALLOWLIST_IPS") || "")
       .split(",").map((x) => x.trim()).filter(Boolean);
-    const skipRateLimit = teamIps.includes(clientIp);
-    try {
-      if (skipRateLimit) throw new Error("allowlisted IP, limiter skipped");
-      const hourAgo = new Date(Date.now() - 3600_000).toISOString();
-      const dayAgo = new Date(Date.now() - 86400_000).toISOString();
-      const [ipHour, ipDay, domDay] = await Promise.all([
-        sbSelect(`rate_limits?identifier=eq.${encodeURIComponent(clientIp)}&kind=eq.ip&created_at=gte.${hourAgo}&select=id`),
-        sbSelect(`rate_limits?identifier=eq.${encodeURIComponent(clientIp)}&kind=eq.ip&created_at=gte.${dayAgo}&select=id`),
-        sbSelect(`rate_limits?identifier=eq.${encodeURIComponent(normalized_domain)}&kind=eq.domain&created_at=gte.${dayAgo}&select=id`),
-      ]);
-      if ((ipHour?.length ?? 0) >= RATE_LIMITS.ip_per_hour ||
-          (ipDay?.length ?? 0) >= RATE_LIMITS.ip_per_day) {
+    const skipRateLimit = !viaGateway && teamIps.includes(clientIp);
+    if (!skipRateLimit) try {
+      // One atomic Postgres call (claim_scan_slot): counts and inserts under an advisory lock,
+      // so parallel requests cannot all pass the same check before any row lands.
+      const ipCaps = viaGateway ? GATEWAY_RATE_LIMITS : RATE_LIMITS;
+      const resp = await fetch(`${SUPABASE_URL}/rest/v1/rpc/claim_scan_slot`, {
+        method: "POST",
+        headers: sbHeaders,
+        body: JSON.stringify({
+          p_ip: clientIp,
+          p_domain: normalized_domain,
+          p_ip_per_hour: ipCaps.ip_per_hour,
+          p_ip_per_day: ipCaps.ip_per_day,
+          p_domain_per_day: RATE_LIMITS.domain_per_day,
+        }),
+      });
+      if (!resp.ok) throw new Error("claim_scan_slot failed: " + resp.status);
+      const verdict = await resp.json();
+      if (verdict === "ip_limit") {
         return json(429, { error: "Too many scans from this connection. Try again in an hour." });
       }
-      if ((domDay?.length ?? 0) >= RATE_LIMITS.domain_per_day) {
+      if (verdict === "domain_limit") {
         return json(429, { error: "This domain was already scanned several times today. Try again tomorrow." });
       }
-      await Promise.all([
-        sbInsert("rate_limits", { identifier: clientIp, kind: "ip" }),
-        sbInsert("rate_limits", { identifier: normalized_domain, kind: "domain" }),
-      ]);
+      if (verdict !== "ok") throw new Error("claim_scan_slot returned " + JSON.stringify(verdict));
     } catch (e) {
-      console.error("Rate limit check skipped:", (e as Error).message);
+      console.error("Rate limit check failed, scan refused:", (e as Error).message);
+      return json(503, { error: "The scanner is busy right now. Please try again in a few minutes." });
     }
+
+    // MCP callers get a CRM contact only with an email AND explicit consent.
+    const crmEmail = typeof email === "string" && email.trim() && (!viaGateway || consent_given === true)
+      ? email.trim() : "";
 
     const scanReq = await sbInsert("scan_requests", {
       website_url, normalized_domain,
-      name: name || null, email: email || null, phone: phone || null,
+      name: name || null, email: (viaGateway ? crmEmail : email) || null, phone: phone || null,
       business_type: business_type || null,
       city_or_service_area: city_or_service_area || null,
       competitor_url: competitor_url || null,
@@ -325,7 +372,7 @@ Deno.serve(async (req) => {
           serp_position: hit?.rank_absolute ?? null,
           measured: task?.status_code === 20000
         };
-        await logApi("serp/google/organic/live/advanced", task, 0.0015);
+        await logApi("serp/google/organic/live/advanced", task, 0.002);
       } catch (e) { console.error("SERP:", (e as Error).message); }
 
       // 2. Backlinks + domain rank
@@ -346,7 +393,7 @@ Deno.serve(async (req) => {
           referring_domains: r.referring_domains ?? null,
           measured: true
         } : { domain_rank: null, backlinks: null, referring_domains: null, measured: false };
-        await logApi("backlinks/summary/live", task, 0.0025);
+        await logApi("backlinks/summary/live", task, 0.024036);
       } catch (e) { console.error("Backlinks:", (e as Error).message); }
 
       // 3. LLM mentions: is this domain actually cited by ChatGPT?
@@ -626,8 +673,8 @@ Deno.serve(async (req) => {
     await sbUpdate("scan_requests", scanReq.id, { status: "complete" });
 
     // Preserve the existing CRM handoff for one-step callers as well.
-    if (typeof email === "string" && email.trim()) {
-      await syncCrm({ email: email.trim(), name, phone, website_url, normalized_domain }, {
+    if (crmEmail) {
+      await syncCrm({ email: crmEmail, name, phone, website_url, normalized_domain }, {
         ai_visibility_score: aiVisibilityScore, agent_readiness_score: agentReadinessScore,
         overall_grade: grade, top_issues_json: topIssues.slice(0, 3),
         technical_findings_json: technicalFindings, report_url: savedResult?.report_url,
@@ -644,7 +691,9 @@ Deno.serve(async (req) => {
       top_issues: topIssues.slice(0, 3),
       top_opportunities: topOpportunities.slice(0, 3),
       technical_findings: technicalFindings, serp_findings: serp,
-      recommended_offer: recommendedOffer, llm_summary: llmSummary
+      recommended_offer: recommendedOffer, llm_summary: llmSummary,
+      // The MCP shows the visual report directly; the web flow still gets it only after unlock.
+      ...(viaGateway ? { report_url: isReportUrl(savedResult?.report_url) ? savedResult.report_url : null } : {}),
     });
 
   } catch (err) {
